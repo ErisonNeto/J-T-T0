@@ -100,26 +100,6 @@ def api_health():
     return {"ok": True, **info}
 
 
-@app.get("/api/gestao/status")
-def gestao_status():
-    """Mostra atribuição de F TCM-PA e bases do histórico sem gestão vigente."""
-    ftcm = query_rows("""
-        SELECT base_codigo, base_nome, rm, sc, coordenador, supervisor, atualizado_em
-          FROM public.jt_gestao_bases WHERE base_codigo = %s
-    """, ["961621"])
-    sem_gestao = query_rows("""
-        SELECT COUNT(DISTINCT d.codigo_base)::int AS total
-          FROM public.t0_diario d LEFT JOIN public.jt_gestao_bases g
-          ON TRIM(d.codigo_base::text) = TRIM(g.base_codigo::text)
-        WHERE g.base_codigo IS NULL
-    """)
-    return {
-        "fonte": "public.jt_gestao_bases",
-        "ftcm": ftcm[0] if ftcm else None,
-        "bases_t0_sem_gestao": int(sem_gestao[0]["total"]) if sem_gestao else 0,
-    }
-
-
 @app.get("/api/datas")
 def datas():
     rows = query_rows(
