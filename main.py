@@ -18,35 +18,39 @@ templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
 
 def fetch_rows(data_ini=None, data_fim=None, rm=None, sc=None, uf=None, base=None):
+    """Resolucao atual de gestores por codigo de base, diretamente no PostgreSQL.
+
+    A tabela jt_gestao_bases e a fonte de verdade. Historico T0 guarda
+    somente os numeradores/denominadores; S/C/RM/UF/base vêm da Gestão.
+    """
     where = []
     params = []
-
     if data_ini:
-        where.append("data >= %s::date")
+        where.append("d.data >= %s::date")
         params.append(data_ini)
     if data_fim:
-        where.append("data <= %s::date")
+        where.append("d.data <= %s::date")
         params.append(data_fim)
-    if rm:
-        where.append("rm = %s")
-        params.append(rm)
-    if sc:
-        where.append("sc = %s")
-        params.append(sc)
-    if uf:
-        where.append("uf = %s")
-        params.append(uf)
-    if base:
-        where.append("base = %s")
-        params.append(base)
+    for field, value in (("g.rm", rm), ("g.sc", sc), ("g.uf", uf), ("g.base_nome", base)):
+        if value:
+            where.append(f"{field} = %s")
+            params.append(value)
 
-    sql = "SELECT * FROM t0_diario"
+    sql = """
+        SELECT d.data::text AS data, d.codigo_base,
+               COALESCE(NULLIF(TRIM(g.base_nome), ''), d.base) AS base,
+               COALESCE(NULLIF(TRIM(g.regional), ''), d.regional) AS regional,
+               g.uf, g.rm, g.sc,
+               d.total_pedidos, d.t0_ok, d.t0_perdido, d.taxa_t0
+          FROM public.t0_diario AS d
+          JOIN public.jt_gestao_bases AS g
+            ON TRIM(d.codigo_base::text) = TRIM(g.base_codigo::text)
+    """
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY data, base;"
+    sql += " ORDER BY d.data, g.base_nome;"
 
     rows = query_rows(sql, params)
-
     for r in rows:
         if r.get("taxa_t0") is not None:
             r["taxa_t0"] = float(r["taxa_t0"])
@@ -96,6 +100,26 @@ def api_health():
     return {"ok": True, **info}
 
 
+@app.get("/api/gestao/status")
+def gestao_status():
+    """Mostra atribuição de F TCM-PA e bases do histórico sem gestão vigente."""
+    ftcm = query_rows("""
+        SELECT base_codigo, base_nome, rm, sc, coordenador, supervisor, atualizado_em
+          FROM public.jt_gestao_bases WHERE base_codigo = %s
+    """, ["961621"])
+    sem_gestao = query_rows("""
+        SELECT COUNT(DISTINCT d.codigo_base)::int AS total
+          FROM public.t0_diario d LEFT JOIN public.jt_gestao_bases g
+          ON TRIM(d.codigo_base::text) = TRIM(g.base_codigo::text)
+        WHERE g.base_codigo IS NULL
+    """)
+    return {
+        "fonte": "public.jt_gestao_bases",
+        "ftcm": ftcm[0] if ftcm else None,
+        "bases_t0_sem_gestao": int(sem_gestao[0]["total"]) if sem_gestao else 0,
+    }
+
+
 @app.get("/api/datas")
 def datas():
     rows = query_rows(
@@ -106,7 +130,13 @@ def datas():
 
 @app.get("/api/filtros")
 def filtros():
-    rows = query_rows("SELECT rm, sc, uf, base FROM t0_diario;")
+    rows = query_rows("""
+        SELECT DISTINCT g.rm, g.sc, g.uf,
+               COALESCE(NULLIF(TRIM(g.base_nome), ''), d.base) AS base
+        FROM public.t0_diario AS d
+        JOIN public.jt_gestao_bases AS g
+          ON TRIM(d.codigo_base::text) = TRIM(g.base_codigo::text);
+    """)
     return {
         "rm": sorted({r["rm"] for r in rows if r.get("rm")}),
         "sc": sorted({
