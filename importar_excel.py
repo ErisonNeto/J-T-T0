@@ -47,46 +47,50 @@ def pick_col(df: pd.DataFrame, *aliases: str) -> str | None:
     return None
 
 
-def classify_t0_file(path: str) -> tuple[str, str | None]:
+def classify_t0_sheets(path: str) -> list[tuple[str, str]]:
+    """Reconhece TODAS as abas detalhadas do XLSX (o JMS divide acima de 500 mil linhas).
+
+    Evita descartar sheet2, sheet3 etc. Para relatórios consolidados, mantém
+    somente a aba preferencial: as outras podem ser visões alternativas.
+    """
     try:
         xls = pd.ExcelFile(path, engine="openpyxl")
     except Exception:
-        return "ignorar", None
+        return []
 
+    padrao: list[tuple[str, str]] = []
+    consolidado: list[tuple[str, str]] = []
+    cols_padrao = {norm_text(c) for c in (
+        "Número da Remessa", "Código da base",
+        "Horário bipagem de recebimento", "Horário da entrega",
+    )}
+    cols_consolidado = {norm_text(c) for c in (
+        "Código da base", "quantidade a entregar", "entregue",
+    )}
     for sheet in xls.sheet_names:
         try:
-            sample = pd.read_excel(path, sheet_name=sheet, nrows=3, engine="openpyxl")
+            sample = pd.read_excel(xls, sheet_name=sheet, nrows=3)
         except Exception:
             continue
         cols = {norm_text(c) for c in sample.columns}
-        required = {
-            norm_text("Número da Remessa"),
-            norm_text("Código da base"),
-            norm_text("Horário bipagem de recebimento"),
-            norm_text("Horário da entrega"),
-        }
-        if required.issubset(cols):
-            return "padrao", sheet
-
-    ordered = sorted(xls.sheet_names, key=lambda s: 0 if norm_text(s) == "SHEET0" else 1)
-    for sheet in ordered:
-        try:
-            sample = pd.read_excel(path, sheet_name=sheet, nrows=3, engine="openpyxl")
-        except Exception:
-            continue
-        cols = {norm_text(c) for c in sample.columns}
-        required = {
-            norm_text("Código da base"),
-            norm_text("quantidade a entregar"),
-            norm_text("entregue"),
-        }
-        if required.issubset(cols) and (
+        if cols_padrao.issubset(cols):
+            padrao.append(("padrao", sheet))
+        elif cols_consolidado.issubset(cols) and (
             norm_text("T日签收率-签收率") in cols
             or norm_text("Horário de término do prazo de coleta") in cols
         ):
-            return "consolidado", sheet
+            consolidado.append(("consolidado", sheet))
+    if padrao:
+        return padrao
+    if consolidado:
+        return sorted(consolidado, key=lambda item: (norm_text(item[1]) != "SHEET0", item[1]))[:1]
+    return []
 
-    return "ignorar", None
+
+def classify_t0_file(path: str) -> tuple[str, str | None]:
+    """API legada preservada para rotinas que esperam apenas a primeira aba."""
+    items = classify_t0_sheets(path)
+    return items[0] if items else ("ignorar", None)
 
 
 def find_files() -> tuple[list[tuple[str, str, str]], str]:
@@ -100,8 +104,7 @@ def find_files() -> tuple[list[tuple[str, str, str]], str]:
             gestao_files.append(path)
             continue
 
-        tipo, sheet = classify_t0_file(path)
-        if tipo != "ignorar" and sheet:
+        for tipo, sheet in classify_t0_sheets(path):
             fontes.append((path, tipo, sheet))
 
     if not gestao_files:
@@ -117,7 +120,18 @@ def find_files() -> tuple[list[tuple[str, str, str]], str]:
 
 
 def read_t0_padrao(path: str, sheet: str) -> pd.DataFrame:
-    df = pd.read_excel(path, sheet_name=sheet, engine="openpyxl")
+    # Leitura seletiva: o JMS pode dividir um export em múltiplas abas
+    # de 500 mil linhas; carregar somente as colunas úteis reduz a memória.
+    cols_uteis = {
+        norm_text(c) for c in (
+            "Número da Remessa", "Nome da base", "Nome da filial", "Base",
+            "Código da base", "Horário bipagem de recebimento", "Horário da entrega",
+        )
+    }
+    df = pd.read_excel(
+        path, sheet_name=sheet, engine="openpyxl",
+        usecols=lambda col: norm_text(col) in cols_uteis,
+    )
 
     c_remessa = pick_col(df, "Número da Remessa")
     # Relatorios Detalhes usam Nome da filial; Gestao fornece o nome oficial.
